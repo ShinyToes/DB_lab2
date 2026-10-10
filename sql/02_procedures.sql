@@ -13,91 +13,152 @@ USE student_management;
 DELIMITER //
 
 DROP PROCEDURE IF EXISTS proc_EnrollStudent //
-
 CREATE PROCEDURE proc_EnrollStudent(
-    IN  p_student_id  VARCHAR(20),
-    IN  p_offering_id INT,
-    OUT p_result      VARCHAR(200)
+    IN p_student_id VARCHAR(20), IN p_offering_id INT, OUT p_result VARCHAR(200)
 )
 proc_label: BEGIN
-    DECLARE v_max_students  INT;
-    DECLARE v_cur_students  INT;
-    DECLARE v_enrolled       INT DEFAULT 0;
-    DECLARE v_student_status VARCHAR(20);
-    DECLARE v_has_conflict   TINYINT DEFAULT 0;
-
-    -- 异常处理（仅处理未预期的SQL错误，不再自行管理事务）
+    DECLARE v_student_status VARCHAR(20) DEFAULT NULL;
+    DECLARE v_course_id INT DEFAULT NULL;
+    DECLARE v_max INT;
+    DECLARE v_current INT;
+    DECLARE v_schedule VARCHAR(200);
+    DECLARE v_duplicate INT DEFAULT NULL;
+    DECLARE v_conflict INT DEFAULT NULL;
+    DECLARE v_enrollment_id INT DEFAULT NULL;
+    DECLARE v_status VARCHAR(20) DEFAULT NULL;
+    DECLARE v_missing INT DEFAULT 0;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_missing = 1;
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
-    BEGIN
         SET p_result = '错误：选课失败，系统异常';
-    END;
 
-    -- 事务由调用方（Python）管理
-
-    -- 1. 检查学生学籍状态是否正常
-    SELECT status INTO v_student_status
-    FROM student WHERE student_id = p_student_id;
-
+    SET p_result = NULL;
+    -- All enrollment/drop operations lock the student first.
+    -- Serializes one student's choices even when they target different offerings.
+    SELECT status INTO v_student_status FROM student
+    WHERE student_id = p_student_id FOR UPDATE;
     IF v_student_status IS NULL THEN
-        SET p_result = '错误：学生不存在';
-        LEAVE proc_label;
-    ELSEIF v_student_status NOT IN ('在读', '休学') THEN
+        SET p_result = '错误：学生不存在'; LEAVE proc_label;
+    END IF;
+    -- Preserve the existing policy allowing 在读 and 休学.
+    IF v_student_status NOT IN ('在读', '休学') THEN
         SET p_result = CONCAT('错误：学籍状态为"', v_student_status, '"，不允许选课');
         LEAVE proc_label;
     END IF;
 
-    -- 2. 检查课程是否存在且有待选名额
-    SELECT max_students, cur_students INTO v_max_students, v_cur_students
-    FROM course_offering
-    WHERE offering_id = p_offering_id
-    FOR UPDATE;  -- 行级锁，防止并发超选
-
-    IF v_max_students IS NULL THEN
-        SET p_result = '错误：开课信息不存在';
-        LEAVE proc_label;
-    ELSEIF v_cur_students >= v_max_students THEN
-        SET p_result = '错误：课程容量已满';
-        LEAVE proc_label;
+    SELECT course_id, max_students, cur_students, schedule
+    INTO v_course_id, v_max, v_current, v_schedule FROM course_offering
+    WHERE offering_id = p_offering_id FOR UPDATE;
+    IF v_course_id IS NULL THEN
+        SET p_result = '错误：开课信息不存在'; LEAVE proc_label;
+    END IF;
+    IF v_current < 0 OR v_current > v_max THEN
+        SET p_result = '错误：名额计数异常'; LEAVE proc_label;
     END IF;
 
-    -- 3. 如果之前退过课，直接重新激活（避免重复键冲突）
-    UPDATE enrollment
-    SET status = '在修', enroll_date = NOW()
-    WHERE student_id = p_student_id AND offering_id = p_offering_id
-      AND status = '退课';
-
-    IF ROW_COUNT() > 0 THEN
-        -- 触发器不会对 UPDATE 触发，手动更新计数
-        UPDATE course_offering
-        SET cur_students = cur_students + 1
-        WHERE offering_id = p_offering_id;
-        SET p_result = '选课成功';
-        LEAVE proc_label;
+    -- Locking reads see committed changes after waiting, even if the caller
+    -- already created a REPEATABLE READ snapshot while loading its login user.
+    SELECT e.enrollment_id INTO v_duplicate FROM enrollment e
+    JOIN course_offering co ON co.offering_id = e.offering_id
+    WHERE e.student_id = p_student_id AND co.course_id = v_course_id
+      AND e.status IN ('在修', '已通过')
+    ORDER BY e.enrollment_id LIMIT 1 FOR UPDATE;
+    IF v_duplicate IS NOT NULL THEN
+        SET p_result = '错误：已选过该课程，不可重复选课'; LEAVE proc_label;
     END IF;
 
-    -- 4. 检查是否已选过该课程（排除退课，因为上面已处理）
-    SELECT COUNT(*) INTO v_enrolled
-    FROM enrollment
-    WHERE student_id = p_student_id AND offering_id = p_offering_id
-      AND status != '退课';
-
-    IF v_enrolled > 0 THEN
-        SET p_result = '错误：已选过该课程，不可重复选课';
-        LEAVE proc_label;
+    IF v_schedule IS NOT NULL AND v_schedule != '' THEN
+        SELECT e.enrollment_id INTO v_conflict FROM enrollment e
+        JOIN course_offering co ON co.offering_id = e.offering_id
+        WHERE e.student_id = p_student_id AND e.status = '在修'
+          AND co.schedule = v_schedule AND co.offering_id != p_offering_id
+        ORDER BY e.enrollment_id LIMIT 1 FOR UPDATE;
+        IF v_conflict IS NOT NULL THEN
+            SET p_result = '错误：与已有课程时间冲突'; LEAVE proc_label;
+        END IF;
     END IF;
 
-    -- 5. 检查时间冲突（只检查在修课程的历史冲突）
-    SET v_has_conflict = fn_CheckCourseConflict(p_student_id, p_offering_id);
-    IF v_has_conflict = 1 THEN
-        SET p_result = '错误：与已有课程时间冲突';
-        LEAVE proc_label;
+    SELECT enrollment_id, status INTO v_enrollment_id, v_status FROM enrollment
+    WHERE student_id = p_student_id AND offering_id = p_offering_id FOR UPDATE;
+    IF v_enrollment_id IS NOT NULL AND (v_status IS NULL OR v_status NOT IN ('退课', '未通过')) THEN
+        SET p_result = '错误：该选课状态不允许重选'; LEAVE proc_label;
+    END IF;
+    -- Existing 未通过 rows already occupy one seat under the original counter policy.
+    IF v_status = '未通过' AND v_current <= 0 THEN
+        SET p_result = '错误：名额计数异常'; LEAVE proc_label;
+    END IF;
+    IF v_enrollment_id IS NULL OR v_status = '退课' THEN
+        IF v_current >= v_max THEN
+            SET p_result = '错误：课程容量已满'; LEAVE proc_label;
+        END IF;
     END IF;
 
-    -- 6. 插入选课记录（触发器 trg_Enrollment_AfterInsert 会自动更新 cur_students）
-    INSERT INTO enrollment (student_id, offering_id, status)
-    VALUES (p_student_id, p_offering_id, '在修');
-
+    -- Do not retire failed attempts in other offerings: keep their grade history.
+    IF v_enrollment_id IS NULL THEN
+        INSERT INTO enrollment(student_id, offering_id, status)
+        VALUES(p_student_id, p_offering_id, '在修');
+        -- Existing AFTER INSERT trigger increments exactly once.
+    ELSE
+        UPDATE enrollment SET status = '在修', enroll_date = NOW()
+        WHERE enrollment_id = v_enrollment_id;
+        IF v_status = '退课' THEN
+            UPDATE course_offering SET cur_students = cur_students + 1
+            WHERE offering_id = p_offering_id;
+        END IF;
+    END IF;
     SET p_result = '选课成功';
+END proc_label //
+
+DROP PROCEDURE IF EXISTS proc_DropEnrollment //
+CREATE PROCEDURE proc_DropEnrollment(
+    IN p_student_id VARCHAR(20), IN p_enrollment_id INT, OUT p_result VARCHAR(200)
+)
+proc_label: BEGIN
+    DECLARE v_student VARCHAR(20) DEFAULT NULL;
+    DECLARE v_offering_id INT DEFAULT NULL;
+    DECLARE v_locked_offering INT DEFAULT NULL;
+    DECLARE v_status VARCHAR(20) DEFAULT NULL;
+    DECLARE v_current INT;
+    DECLARE v_missing INT DEFAULT 0;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_missing = 1;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+        SET p_result = '错误：退课失败，系统异常';
+
+    SET p_result = NULL;
+    SELECT student_id INTO v_student FROM student
+    WHERE student_id = p_student_id FOR UPDATE;
+    IF v_student IS NULL THEN
+        SET p_result = '错误：选课记录不存在或无权操作'; LEAVE proc_label;
+    END IF;
+    SELECT offering_id INTO v_offering_id FROM enrollment
+    WHERE enrollment_id = p_enrollment_id AND student_id = p_student_id FOR UPDATE;
+    IF v_offering_id IS NULL THEN
+        SET p_result = '错误：选课记录不存在或无权操作'; LEAVE proc_label;
+    END IF;
+    SELECT offering_id, cur_students INTO v_locked_offering, v_current FROM course_offering
+    WHERE offering_id = v_offering_id FOR UPDATE;
+    SELECT status INTO v_status FROM enrollment
+    WHERE enrollment_id = p_enrollment_id AND student_id = p_student_id FOR UPDATE;
+    IF v_status = '退课' THEN
+        -- Idempotent retry: the first request already returned the seat.
+        SET p_result = '退课成功'; LEAVE proc_label;
+    END IF;
+    IF v_status != '在修' OR v_status IS NULL THEN
+        SET p_result = '错误：该课程当前状态不允许退课'; LEAVE proc_label;
+    END IF;
+    IF v_locked_offering IS NULL OR v_current <= 0 THEN
+        SET p_result = '错误：名额计数异常'; LEAVE proc_label;
+    END IF;
+    UPDATE enrollment SET status = '退课'
+    WHERE enrollment_id = p_enrollment_id AND student_id = p_student_id AND status = '在修';
+    IF ROW_COUNT() != 1 THEN
+        SET p_result = '错误：该课程当前状态不允许退课'; LEAVE proc_label;
+    END IF;
+    UPDATE course_offering SET cur_students = cur_students - 1
+    WHERE offering_id = v_offering_id AND cur_students > 0;
+    IF ROW_COUNT() != 1 THEN
+        SET p_result = '错误：名额计数异常'; LEAVE proc_label;
+    END IF;
+    SET p_result = '退课成功';
 END proc_label //
 
 DELIMITER ;

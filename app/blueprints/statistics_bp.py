@@ -96,9 +96,14 @@ def api_student_status():
 @statistics_bp.route('/api/major-stats')
 @login_required
 def api_major_stats():
-    majors = Major.query.order_by(Major.major_name).all()
-    return jsonify({'labels': [m.major_name for m in majors],
-                    'values': [Student.query.filter_by(major_id=m.major_id).count() for m in majors]})
+    # LEFT JOIN keeps majors with no students; COUNT(column) excludes NULL.
+    rows = db.session.query(Major.major_id, Major.major_name,
+                            func.count(Student.student_id))\
+        .outerjoin(Student, Student.major_id == Major.major_id)\
+        .group_by(Major.major_id, Major.major_name)\
+        .order_by(Major.major_name, Major.major_id).all()
+    return jsonify({'labels': [name for _, name, _ in rows],
+                    'values': [count for _, _, count in rows]})
 
 
 @statistics_bp.route('/api/grade-distribution')
@@ -178,12 +183,18 @@ def api_major_gpa():
 @statistics_bp.route('/api/scatter')
 @login_required
 def api_scatter():
-    courses = Course.query.order_by(Course.course_id).all()
+    # Aggregate in SQL instead of loading every grade for every course.
+    averages = db.session.query(CourseOffering.course_id.label('course_id'),
+                                func.avg(Grade.total_score).label('average'))\
+        .join(Enrollment, Enrollment.offering_id == CourseOffering.offering_id)\
+        .join(Grade, Grade.enrollment_id == Enrollment.enrollment_id)\
+        .group_by(CourseOffering.course_id).subquery()
+    rows = db.session.query(Course.course_name, averages.c.average)\
+        .outerjoin(averages, averages.c.course_id == Course.course_id)\
+        .order_by(Course.course_id).all()
     data = []
-    for i, course in enumerate(courses):
-        grades = Grade.query.join(Enrollment).join(CourseOffering)\
-            .filter(CourseOffering.course_id == course.course_id).all()
-        if grades:
-            avg = sum(float(g.total_score) for g in grades if g.total_score) / len([g for g in grades if g.total_score])
-            data.append({'x': i + 1, 'y': round(avg, 2), 'course': course.course_name})
+    for i, (name, average) in enumerate(rows):
+        # AVG ignores missing scores but includes zero; keep original x positions.
+        if average is not None:
+            data.append({'x': i + 1, 'y': round(float(average), 2), 'course': name})
     return jsonify(data)

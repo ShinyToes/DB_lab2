@@ -6,6 +6,7 @@ from app.models import Grade, Enrollment, CourseOffering, Course, Student, Class
 from app.services.grade_service import score_to_gpa, get_student_gpa, get_class_ranking, get_completed_credits
 from app.utils.audit import set_audit_user
 from app.utils.decorators import role_required
+from app.utils.resource_access import student_query_id
 from app.utils.helpers import get_status_badge
 from decimal import Decimal
 
@@ -187,11 +188,8 @@ def submit_grades(offering_id):
 def my_grades():
     """Student views own grades. Admin/Counselor can search by student_id."""
     search_id = request.args.get('student_id', '').strip()
-    if current_user.role == 'student':
-        student_id = str(current_user.related_id)
-    elif search_id:
-        student_id = search_id
-    else:
+    student_id = student_query_id(search_id)
+    if not student_id:
         # Admin/counselor must provide a student_id to search
         flash('请通过学生学号搜索成绩', 'info')
         return render_template('grade/my_grades.html',
@@ -240,11 +238,8 @@ def my_grades():
 def transcript():
     """Student printable transcript. Admin/Counselor can view by student_id param."""
     search_id = request.args.get('student_id', '').strip()
-    if current_user.role == 'student':
-        student_id = str(current_user.related_id)
-    elif search_id:
-        student_id = search_id
-    else:
+    student_id = student_query_id(search_id)
+    if not student_id:
         # Admin/counselor without a student_id — show search form
         return render_template('grade/transcript.html', student=None)
     student = Student.query.get_or_404(student_id)

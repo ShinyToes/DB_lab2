@@ -4,6 +4,7 @@ from flask_login import login_required
 from app.extensions import db
 from app.models import File
 from app.services.file_service import save_uploaded_file, delete_file_record, get_files_for_record
+from app.utils.resource_access import authorize_attachment
 
 file_bp = Blueprint('file', __name__)
 
@@ -11,6 +12,7 @@ file_bp = Blueprint('file', __name__)
 @file_bp.route('/upload/<table>/<record_id>', methods=['POST'])
 @login_required
 def upload_file(table, record_id):
+    authorize_attachment(table, record_id, write=True)
     uploaded_file = request.files.get('file')
     if not uploaded_file or not uploaded_file.filename:
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
@@ -47,6 +49,7 @@ def upload_file(table, record_id):
 @login_required
 def download_file(file_id):
     file_record = File.query.get_or_404(file_id)
+    authorize_attachment(file_record.related_table, file_record.related_id)
 
     # Resolve the full path on disk
     base_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'static')
@@ -71,6 +74,8 @@ def download_file(file_id):
 @file_bp.route('/<int:file_id>/delete', methods=['POST'])
 @login_required
 def delete_file(file_id):
+    file_record = File.query.get_or_404(file_id)
+    authorize_attachment(file_record.related_table, file_record.related_id, write=True)
     try:
         success = delete_file_record(file_id)
         if not success:
@@ -91,6 +96,7 @@ def delete_file(file_id):
 @file_bp.route('/list/<table>/<record_id>')
 @login_required
 def list_files(table, record_id):
+    authorize_attachment(table, record_id)
     files = get_files_for_record(table, record_id)
 
     result = []

@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 .venv/
 __pycache__/
 *.py[cod]
@@ -18,3 +20,14 @@ hw2
 
 .DS_Store
 Thumbs.db
+*.log
+*.sqlite
+*.sqlite3
+*.db
+.pytest_cache/
+jietu/
+*.pdf
+*.zip
+task_plan.md
+findings.md
+progress.md

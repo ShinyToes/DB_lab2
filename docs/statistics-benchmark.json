@@ -1,0 +1,81 @@
+{
+  "environment": "isolated SQLite in-memory; actual Flask routes and SQLAlchemy models",
+  "baseline": "pinned pre-fix commit in tools/baseline_ref.txt, decorators removed for isolated execution",
+  "baseline_sha256": "43d73c8134cbe1b80d6e7fd7e55be5379d442f1cc2f9345aa511dd860669d44a",
+  "scope": "Application-issued SQL count; excludes authentication lookup; not MySQL latency or load testing",
+  "cases": [
+    {
+      "endpoint": "major-stats",
+      "majors": 5,
+      "courses": 10,
+      "students": 100,
+      "grades": 1000,
+      "baseline_queries": 6,
+      "optimized_queries": 1,
+      "output_equal": true,
+      "baseline_sql": "SELECT major.major_id AS major_major_id, major.major_code AS major_major_code, major.major_name AS major_major_name, major.duration AS major_duration, major.degree_type AS major_degree_type, major.college_id AS major_college_id \nFROM major ORDER BY major.major_name",
+      "optimized_sql": "SELECT major.major_id AS major_major_id, major.major_name AS major_major_name, count(student.student_id) AS count_1 \nFROM major LEFT OUTER JOIN student ON student.major_id = major.major_id GROUP BY major.major_id, major.major_name ORDER BY major.major_name, major.major_id"
+    },
+    {
+      "endpoint": "scatter",
+      "majors": 5,
+      "courses": 10,
+      "students": 100,
+      "grades": 1000,
+      "baseline_queries": 11,
+      "optimized_queries": 1,
+      "output_equal": true,
+      "baseline_sql": "SELECT course.course_id AS course_course_id, course.course_code AS course_course_code, course.course_name AS course_course_name, course.credits AS course_credits, course.hours AS course_hours, course.course_type AS course_course_type, course.department AS course_department, course.description AS course_description, course.syllabus AS course_syllabus, course.college_id AS course_college_id \nFROM course ORDER BY course.course_id",
+      "optimized_sql": "SELECT course.course_name AS course_course_name, anon_1.average AS anon_1_average \nFROM course LEFT OUTER JOIN (SELECT course_offering.course_id AS course_id, avg(grade.total_score) AS average \nFROM course_offering JOIN enrollment ON enrollment.offering_id = course_offering.offering_id JOIN grade ON grade.enrollment_id = enrollment.enrollment_id GROUP BY course_offering.course_id) AS anon_1 ON anon_1.course_id = course.course_id ORDER BY course.course_id"
+    },
+    {
+      "endpoint": "major-stats",
+      "majors": 20,
+      "courses": 40,
+      "students": 300,
+      "grades": 3000,
+      "baseline_queries": 21,
+      "optimized_queries": 1,
+      "output_equal": true,
+      "baseline_sql": "SELECT major.major_id AS major_major_id, major.major_code AS major_major_code, major.major_name AS major_major_name, major.duration AS major_duration, major.degree_type AS major_degree_type, major.college_id AS major_college_id \nFROM major ORDER BY major.major_name",
+      "optimized_sql": "SELECT major.major_id AS major_major_id, major.major_name AS major_major_name, count(student.student_id) AS count_1 \nFROM major LEFT OUTER JOIN student ON student.major_id = major.major_id GROUP BY major.major_id, major.major_name ORDER BY major.major_name, major.major_id"
+    },
+    {
+      "endpoint": "scatter",
+      "majors": 20,
+      "courses": 40,
+      "students": 300,
+      "grades": 3000,
+      "baseline_queries": 41,
+      "optimized_queries": 1,
+      "output_equal": true,
+      "baseline_sql": "SELECT course.course_id AS course_course_id, course.course_code AS course_course_code, course.course_name AS course_course_name, course.credits AS course_credits, course.hours AS course_hours, course.course_type AS course_course_type, course.department AS course_department, course.description AS course_description, course.syllabus AS course_syllabus, course.college_id AS course_college_id \nFROM course ORDER BY course.course_id",
+      "optimized_sql": "SELECT course.course_name AS course_course_name, anon_1.average AS anon_1_average \nFROM course LEFT OUTER JOIN (SELECT course_offering.course_id AS course_id, avg(grade.total_score) AS average \nFROM course_offering JOIN enrollment ON enrollment.offering_id = course_offering.offering_id JOIN grade ON grade.enrollment_id = enrollment.enrollment_id GROUP BY course_offering.course_id) AS anon_1 ON anon_1.course_id = course.course_id ORDER BY course.course_id"
+    },
+    {
+      "endpoint": "major-stats",
+      "majors": 50,
+      "courses": 100,
+      "students": 1000,
+      "grades": 10000,
+      "baseline_queries": 51,
+      "optimized_queries": 1,
+      "output_equal": true,
+      "baseline_sql": "SELECT major.major_id AS major_major_id, major.major_code AS major_major_code, major.major_name AS major_major_name, major.duration AS major_duration, major.degree_type AS major_degree_type, major.college_id AS major_college_id \nFROM major ORDER BY major.major_name",
+      "optimized_sql": "SELECT major.major_id AS major_major_id, major.major_name AS major_major_name, count(student.student_id) AS count_1 \nFROM major LEFT OUTER JOIN student ON student.major_id = major.major_id GROUP BY major.major_id, major.major_name ORDER BY major.major_name, major.major_id"
+    },
+    {
+      "endpoint": "scatter",
+      "majors": 50,
+      "courses": 100,
+      "students": 1000,
+      "grades": 10000,
+      "baseline_queries": 101,
+      "optimized_queries": 1,
+      "output_equal": true,
+      "baseline_sql": "SELECT course.course_id AS course_course_id, course.course_code AS course_course_code, course.course_name AS course_course_name, course.credits AS course_credits, course.hours AS course_hours, course.course_type AS course_course_type, course.department AS course_department, course.description AS course_description, course.syllabus AS course_syllabus, course.college_id AS course_college_id \nFROM course ORDER BY course.course_id",
+      "optimized_sql": "SELECT course.course_name AS course_course_name, anon_1.average AS anon_1_average \nFROM course LEFT OUTER JOIN (SELECT course_offering.course_id AS course_id, avg(grade.total_score) AS average \nFROM course_offering JOIN enrollment ON enrollment.offering_id = course_offering.offering_id JOIN grade ON grade.enrollment_id = enrollment.enrollment_id GROUP BY course_offering.course_id) AS anon_1 ON anon_1.course_id = course.course_id ORDER BY course.course_id"
+    }
+  ],
+  "regression_tests_passed": 7
+}

@@ -3,7 +3,7 @@ from flask_login import login_required, current_user
 from sqlalchemy.orm import joinedload
 from app.extensions import db
 from app.models import Enrollment, CourseOffering, Course, Student, Teacher
-from app.services.enrollment_service import enroll_student, check_course_conflict
+from app.services.enrollment_service import enroll_student, drop_student_enrollment, check_course_conflict
 from app.utils.decorators import role_required
 
 enrollment_bp = Blueprint('enrollment', __name__)
@@ -92,84 +92,14 @@ def api_check_conflict(offering_id):
 @login_required
 @role_required('student')
 def enroll():
-    offering_id = int(request.form['offering_id'])
+    offering_id = request.form.get('offering_id', type=int)
+    if offering_id is None or offering_id <= 0:
+        flash('请选择有效的开课信息', 'danger')
+        return redirect(url_for('enrollment.available_courses'))
     student_id = str(current_user.related_id)
-
-    offering = CourseOffering.query.get(offering_id)
-    if not offering:
-        flash('开课信息不存在', 'danger')
-        return redirect(url_for('enrollment.available_courses'))
-
-    # 检查是否已选过该课程（在修/已通过）
-    already_ok = Enrollment.query.join(CourseOffering).filter(
-        Enrollment.student_id == student_id,
-        Enrollment.status.in_(['在修', '已通过']),
-        CourseOffering.course_id == offering.course_id
-    ).first()
-    if already_ok:
-        flash('您已选修该课程且状态为"{}"，无需重复选课'.format(already_ok.status), 'danger')
-        return redirect(url_for('enrollment.available_courses'))
-
-    # 检查是否有该课程的旧选课记录（未通过或其他状态）
-    # 存储过程不允许同一课程有多个非退课记录，需要先清理旧记录
-    old_enrollment = Enrollment.query.join(CourseOffering).filter(
-        Enrollment.student_id == student_id,
-        Enrollment.status.notin_(['退课', '在修', '已通过']),
-        CourseOffering.course_id == offering.course_id
-    ).first()
-
-    if old_enrollment:
-        # 自动将旧记录标记为退课，允许重新选课（跨不同 offering）
-        try:
-            old_offering = old_enrollment.offering
-            old_enrollment.status = '退课'
-            if old_offering and old_offering.cur_students > 0:
-                old_offering.cur_students -= 1
-            db.session.flush()
-        except Exception:
-            db.session.rollback()
-            flash('处理旧选课记录失败，请手动退课后再选', 'danger')
-            return redirect(url_for('enrollment.available_courses'))
-
-    # 检查是否曾有退课记录（同一 offering）：直接重新激活
-    dropped = Enrollment.query.filter_by(
-        student_id=student_id,
-        offering_id=offering_id,
-        status='退课'
-    ).first()
-    if dropped:
-        try:
-            dropped.status = '在修'
-            dropped.enroll_date = db.func.now()
-            if offering.cur_students < offering.max_students:
-                # 触发器不会对 UPDATE 触发，手动更新计数
-                offering.cur_students += 1
-            db.session.commit()
-            flash('重新选课成功！', 'success')
-        except Exception:
-            db.session.rollback()
-            flash('重新选课失败，请稍后重试', 'danger')
-        return redirect(url_for('enrollment.available_courses'))
-
-    # 检查是否满员
-    if offering.cur_students >= offering.max_students:
-        flash('课程名额已满，请选择其他课程', 'danger')
-        return redirect(url_for('enrollment.available_courses'))
-
-    # 前置检查：时间冲突警告
-    try:
-        has_conflict = check_course_conflict(student_id, offering_id)
-    except Exception:
-        has_conflict = None  # 无法检测时由存储过程兜底
-
+    # Both new enrollments and re-enrollments use the same transactional checks.
     success, message = enroll_student(student_id, offering_id)
-    if success:
-        if has_conflict:
-            flash(message + '（注：与已有课程存在时间重叠，请留意）', 'warning')
-        else:
-            flash(message, 'success')
-    else:
-        flash(message, 'danger')
+    flash(message, 'success' if success else 'danger')
     return redirect(url_for('enrollment.available_courses'))
 
 
@@ -177,25 +107,6 @@ def enroll():
 @login_required
 @role_required('student')
 def drop_enrollment(enrollment_id):
-    enrollment = Enrollment.query.get_or_404(enrollment_id)
-
-    if str(enrollment.student_id) != str(current_user.related_id):
-        flash('无权操作此选课记录', 'danger')
-        return redirect(url_for('enrollment.my_enrollments'))
-
-    if enrollment.status != '在修':
-        flash('该课程当前状态不允许退课', 'warning')
-        return redirect(url_for('enrollment.my_enrollments'))
-
-    try:
-        enrollment.status = '退课'
-        offering = enrollment.offering
-        if offering.cur_students > 0:
-            offering.cur_students -= 1
-        db.session.commit()
-        flash('退课成功', 'success')
-    except Exception as e:
-        db.session.rollback()
-        flash(f'退课失败: {str(e)}', 'danger')
-
+    success, message = drop_student_enrollment(str(current_user.related_id), enrollment_id)
+    flash(message, 'success' if success else 'danger')
     return redirect(url_for('enrollment.my_enrollments'))

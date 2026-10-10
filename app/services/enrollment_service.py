@@ -8,6 +8,24 @@ Calls MySQL stored procedures and functions related to course enrollment:
 
 from app.extensions import db
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+
+def _run_mutation(procedure, parameters, success_message):
+    # Procedure names are constants selected in this module, never user input.
+    try:
+        db.session.execute(text('SET @result = NULL'))
+        db.session.execute(text(procedure), parameters)
+        row = db.session.execute(text('SELECT @result')).fetchone()
+        raw = row[0] if row and row[0] else '操作失败，请稍后重试'
+        if raw == success_message:
+            db.session.commit()
+            return True, raw
+        db.session.rollback()
+        return False, raw
+    except SQLAlchemyError:
+        db.session.rollback()
+        return False, '操作失败，请稍后重试'
 
 
 def enroll_student(student_id, offering_id):
@@ -21,14 +39,8 @@ def enroll_student(student_id, offering_id):
         (success: bool, message: str) — success is True when the message
         equals '选课成功', False otherwise.
     """
-    db.session.execute(
-        text("CALL proc_EnrollStudent(:sid, :oid, @result)"),
-        {"sid": student_id, "oid": offering_id},
-    )
-
-    # 先读取存储过程返回的结果，再决定提交还是回滚
-    row = db.session.execute(text("SELECT @result")).fetchone()
-    raw = row[0] if row and row[0] else "选课失败，请稍后重试"
+    is_success, raw = _run_mutation('CALL proc_EnrollStudent(:sid, :oid, @result)',
+                                    {'sid': student_id, 'oid': offering_id}, '选课成功')
 
     # 翻译错误信息为用户友好提示
     messages = {
@@ -44,13 +56,16 @@ def enroll_student(student_id, offering_id):
     }
     friendly = messages.get(raw, f"选课失败: {raw}")
 
-    is_success = raw == "选课成功"
-    if is_success:
-        db.session.commit()
-    else:
-        db.session.rollback()
-
     return is_success, friendly
+
+
+def drop_student_enrollment(student_id, enrollment_id):
+    success, raw = _run_mutation('CALL proc_DropEnrollment(:sid, :eid, @result)',
+                                 {'sid': student_id, 'eid': enrollment_id}, '退课成功')
+    messages = {'错误：选课记录不存在或无权操作': '选课记录不存在或无权操作',
+                '错误：该课程当前状态不允许退课': '该课程当前状态不允许退课',
+                '错误：名额计数异常': '名额计数异常，请联系管理员'}
+    return success, messages.get(raw, raw)
 
 
 def check_course_conflict(student_id, offering_id):
